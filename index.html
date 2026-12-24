@@ -305,6 +305,24 @@ dialog[open]{animation:pop .16s ease-out}
             <div class="row center" style="margin:0"><button id="drvPick" class="p">Choose folder</button><button id="drvOff" class="ghost">Disconnect</button><a id="drvOpen" href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener"><button type="button" class="ghost">Open Google Drive</button></a></div></div>
         </div>
       </div>
+      <div class="sec"><h2>Google Drive API</h2><p class="lead">Sync directly with Google Drive from the browser, with no Google Drive for Desktop needed. This uses your own Google Cloud credentials. An API key alone cannot write files, so an OAuth Client ID is required too.</p>
+        <div class="loc">
+          <label class="inl"><input type="checkbox" id="gdOn"> Enable Google Drive API sync</label>
+          <div class="row" style="margin:0"><label>OAuth Client ID <input id="gdClient" type="text" autocomplete="off" spellcheck="false" style="width:min(470px,80vw)" placeholder="1234567890-abc.apps.googleusercontent.com"></label>
+            <label>API key, used by the folder picker <input id="gdKey" type="password" autocomplete="off" spellcheck="false" style="width:min(300px,80vw)" placeholder="AIza..."></label></div>
+          <div class="row" style="margin:0"><label>Drive folder link or ID <input id="gdFolder" type="text" autocomplete="off" spellcheck="false" style="width:min(470px,80vw)" placeholder="https://drive.google.com/drive/folders/..."></label><button id="gdPickBtn">Pick folder</button></div>
+          <div class="row center" style="margin:0"><button id="gdConnect" class="p">Save and connect</button><button id="gdPullBtn">Pull from Drive</button><button id="gdPushBtn">Push now</button><button id="gdBackupBtn">Save dated backup to Drive</button><button id="gdForget" class="ghost">Forget credentials</button></div>
+          <div id="gdState"></div>
+          <p class="m">Credentials are stored only in this browser and are never written into your journal or backup files. Changes are pushed about 1.5 seconds after you make them, and new data from Drive is pulled when you return to this tab. Pulling merges orders and never deletes any.</p>
+          <details><summary>How to get these values</summary><ol class="steps">
+            <li>Open console.cloud.google.com and create a project.</li>
+            <li>Under APIs and services, Library, enable <b>Google Drive API</b>. Also enable <b>Google Picker API</b> if you want the Pick folder button.</li>
+            <li>Under OAuth consent screen, choose External and add your own Google account as a test user.</li>
+            <li>Under Credentials, create an <b>OAuth client ID</b> of type Web application. Add the origin shown above under Authorized JavaScript origins, then copy the Client ID.</li>
+            <li>Optional, for Pick folder: create an <b>API key</b> and restrict it to the Drive and Picker APIs.</li>
+            <li>Google sign-in does not work when this page is opened as a file. In the folder that holds options-journal.html run <b>python3 -m http.server 8080</b> and open <b>http://localhost:8080/options-journal.html</b>. Browser data is kept per address, so reconnect your local folder there and your data loads from it.</li>
+          </ol></details>
+        </div></div>
       <div class="sec"><h2>Export</h2><p class="lead">Each export is a complete JSON backup of every project, including capital entries and exclusions.</p>
         <div class="row center" style="margin:0"><button id="exLoc" class="p">Export to local folder</button><button id="exDrv" class="p">Export to Google Drive folder</button><button id="exFile">Download a file</button><button id="exCsv" class="ghost">Download trades as CSV</button></div>
         <p class="m" id="exInfo" style="margin-top:10px"></p>
@@ -457,15 +475,16 @@ function status(m,c){toast(m,c==='r'?'err':'')}
 function chip(){
   const el=$('saveChip');let cls='warn',txt='Saved in this browser only';
   if(chipErr){cls='err';txt=chipErr}
-  else{const parts=[];if(dir)parts.push(dir.name);if(drv&&driveAuto)parts.push('Drive: '+drv.name);
+  else{const parts=[];if(dir)parts.push(dir.name);if(drv&&driveAuto)parts.push('Drive: '+drv.name);if(gdActive()&&!gdErr)parts.push('Drive API');
     if(parts.length){cls='ok';txt='Saved to '+parts.join(' and ')+(lastSave?' at '+lastSave:'')}}
-  el.className='chip-save '+cls;el.lastElementChild.textContent=txt;
+  if(!chipErr&&gdActive()&&gdErr){cls='warn';txt='Google Drive API: '+gdErr}el.className='chip-save '+cls;el.lastElementChild.textContent=txt;
 }
 const hhmm=()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())};
 const snapshot=()=>JSON.stringify({version:2,settings:S.settings,current:S.current,projects:S.projects},null,2);
 const hasRW=async h=>(await h.queryPermission({mode:'readwrite'}))==='granted';
 function persist(){
   try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Browser storage is full or blocked, so this change is only kept in the folder.','err')}
+  gdQueue();
   if(!dir&&!(drv&&driveAuto)){chip();return chain}
   const data=snapshot(),targets=[[dir,lockLoc,'Local folder'],[drv&&driveAuto?drv:null,lockDrv,'Google Drive folder']];
   return chain=chain.then(async()=>{
@@ -562,7 +581,7 @@ async function pickDrive(){
 }
 async function offLocal(){await chain;dir=null;lockLoc=false;await keep('dir',null);chip();renderData()}
 async function offDrive(){await chain;drv=null;lockDrv=false;await keep('drv',null);chip();renderData()}
-function open_(){$('welcome').hidden=true;$('shell').hidden=false;setPage(page);chip();render()}
+function open_(){setTimeout(gdStart,0);$('welcome').hidden=true;$('shell').hidden=false;setPage(page);chip();render()}
 async function offerReopen(){
   try{
     const [a,b]=await Promise.all([idb('readonly',s=>s.get('dir')),idb('readonly',s=>s.get('drv'))]);
@@ -1062,7 +1081,7 @@ function download(name,text,type){const a=document.createElement('a');a.href=URL
 /* ---------- import and export page ---------- */
 const stamp=()=>{const d=new Date();return iso(d)+'-'+pad(d.getHours())+pad(d.getMinutes())};
 function renderData(){
-  if(!$('locState'))return;
+  if(!$('locState'))return;renderGd();
   const st=(ok,h)=>`<div class="stat ${ok?'ok':'warn'}"><i></i><span>${h}</span></div>`;
   $('locState').innerHTML=dir?(lockLoc?st(false,`<b>${esc(dir.name)}</b> has a journal file that could not be read, so saving is paused.`):st(true,`Connected to <b>${esc(dir.name)}</b>.${lastSave?' Last saved at '+lastSave+'.':''}`)):st(false,'Not connected');
   $('drvState').innerHTML=drv?(lockDrv?st(false,`<b>${esc(drv.name)}</b> has a journal file that could not be read, so saving is paused.`):st(true,`Connected to <b>${esc(drv.name)}</b>. Auto-sync is ${driveAuto?'on':'off'}.`)):st(false,'Not connected');
@@ -1218,6 +1237,132 @@ document.addEventListener('mousemove',e=>{
 });
 $('drvOpen').href=/^https:\/\/drive\.google\.com\//.test(S.settings.drive)?S.settings.drive:DEF.drive;
 offerReopen();
+
+/* ---------- Google Drive API ---------- */
+const GD_KEY='optJournal.gdrive',GD_SCOPE='https://www.googleapis.com/auth/drive';
+let gd=(()=>{try{return JSON.parse(localStorage.getItem(GD_KEY))||{}}catch(e){return {}}})();
+let gdTok='',gdExp=0,gdErr='',gdLast='',gdBusy=false,gdTimer=0,gdChain=Promise.resolve();
+try{const t=JSON.parse(sessionStorage.getItem('optJournal.gdtok'));if(t&&t.e>Date.now()+60000){gdTok=t.t;gdExp=t.e}}catch(e){}
+const gdStore=()=>{try{localStorage.setItem(GD_KEY,JSON.stringify(gd))}catch(e){}};
+const gdActive=()=>!!(gd.on&&gd.client&&gd.folder);
+const gdSigned=()=>!!gdTok&&Date.now()<gdExp-60000;
+function gdFolderId(v){v=String(v||'').trim();const m=v.match(/folders\/([\w-]{10,})/)||v.match(/[?&]id=([\w-]{10,})/);return m?m[1]:(/^[\w-]{10,}$/.test(v)?v:'')}
+function loadScript(src){return new Promise((res,rej)=>{if(document.querySelector('script[src="'+src+'"]'))return res();const t=document.createElement('script');t.src=src;t.onload=res;t.onerror=()=>rej(new Error('Could not load '+src+'. Check your internet connection.'));document.head.append(t)})}
+async function gdToken(interactive){
+  if(gdSigned())return gdTok;
+  if(location.protocol==='file:')throw new Error('Google sign-in does not work from a file. Open this page from http://localhost, see the steps under Google Drive API.');
+  await loadScript('https://accounts.google.com/gsi/client');
+  return new Promise((res,rej)=>{
+    const c=google.accounts.oauth2.initTokenClient({client_id:gd.client,scope:GD_SCOPE,
+      callback:r=>{if(r.error)return rej(new Error(r.error_description||r.error));gdTok=r.access_token;gdExp=Date.now()+(Number(r.expires_in)||3600)*1000;
+        try{sessionStorage.setItem('optJournal.gdtok',JSON.stringify({t:gdTok,e:gdExp}))}catch(_){}res(gdTok)},
+      error_callback:e=>rej(new Error(interactive?(e.message||e.type||'Sign-in was cancelled'):'Sign in again to continue syncing.'))});
+    c.requestAccessToken({prompt:interactive?'':'none'});
+  });
+}
+async function gdFetch(url,opts,inter){
+  const t=await gdToken(inter);
+  const r=await fetch(url,{...(opts||{}),headers:{...((opts&&opts.headers)||{}),Authorization:'Bearer '+t}});
+  if(r.status===401){gdTok='';gdExp=0;try{sessionStorage.removeItem('optJournal.gdtok')}catch(_){}throw new Error('Sign in again to continue syncing.')}
+  if(!r.ok){let m='';try{m=(await r.json()).error.message}catch(_){}throw new Error('Google Drive '+r.status+(m?': '+m:''))}
+  return r;
+}
+const gdQ=(n)=>`'${gd.folder}' in parents and name='${String(n).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}' and trashed=false`;
+async function gdFind(name,inter){
+  const r=await gdFetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(gdQ(name))+'&fields='+encodeURIComponent('files(id,name,modifiedTime)')+'&orderBy='+encodeURIComponent('modifiedTime desc')+'&supportsAllDrives=true&includeItemsFromAllDrives=true',{},inter);
+  return (await r.json()).files||[];
+}
+async function gdUpload(name,text,inter,fileId){
+  const meta=fileId?{name}:{name,parents:[gd.folder],mimeType:'application/json'},b='jrnl'+uid();
+  const body='--'+b+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(meta)+'\r\n--'+b+'\r\nContent-Type: application/json\r\n\r\n'+text+'\r\n--'+b+'--';
+  const url=(fileId?'https://www.googleapis.com/upload/drive/v3/files/'+fileId:'https://www.googleapis.com/upload/drive/v3/files')+'?uploadType=multipart&supportsAllDrives=true&fields=id,modifiedTime';
+  const r=await gdFetch(url,{method:fileId?'PATCH':'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body},inter);
+  return r.json();
+}
+async function gdPush(inter){
+  if(!gdActive())return;
+  let id=gd.fileId||'';
+  if(!id){const f=await gdFind(FILE,inter);id=f[0]?f[0].id:''}
+  let res;
+  try{res=await gdUpload(FILE,snapshot(),inter,id)}
+  catch(e){if(id&&/ 404/.test(e.message)){gd.fileId='';res=await gdUpload(FILE,snapshot(),inter,'')}else throw e}
+  gd.fileId=res.id;gd.mod=res.modifiedTime;gdStore();
+}
+async function gdPull(inter){
+  const f=await gdFind(FILE,inter);
+  if(!f.length)return {n:0,none:true};
+  const x=f[0],r=await gdFetch('https://www.googleapis.com/drive/v3/files/'+x.id+'?alt=media&supportsAllDrives=true',{},inter);
+  let j;try{j=JSON.parse(await r.text())}catch(e){throw new Error(FILE+' in Drive could not be read, so nothing was changed.')}
+  const fresh=!Object.values(S.projects).some(p=>p.fills.length),res=absorb(j,fresh);
+  gd.fileId=x.id;gd.mod=x.modifiedTime;gdStore();
+  if(!P().fills.length){const full=Object.keys(S.projects).find(n=>S.projects[n].fills.length);if(full)S.current=full}
+  return res;
+}
+function gdQueue(){
+  if(!gdActive())return;
+  clearTimeout(gdTimer);
+  gdTimer=setTimeout(()=>{gdChain=gdChain.then(()=>gdPush(false)).then(()=>{gdErr='';gdLast=hhmm()}).catch(e=>{gdErr=e.message}).then(()=>{chip();renderGd()})},1500);
+}
+async function gdCheck(){
+  if(!gdActive()||gdBusy||!gdSigned())return;
+  gdBusy=true;
+  try{const f=await gdFind(FILE,false);
+    if(f[0]&&f[0].modifiedTime!==gd.mod){const r=await gdPull(false);if(r.n){render();persist();toast(r.n+' new orders pulled from Google Drive','ok')}}
+    gdErr='';gdLast=gdLast||hhmm();
+  }catch(e){gdErr=e.message}
+  finally{gdBusy=false;chip();renderGd()}
+}
+async function gdStart(){
+  if(!gdActive())return;
+  try{await gdToken(false);const r=await gdPull(false);if(r.n){render()}await gdPush(false);gdErr='';gdLast=hhmm();if(r.n)persist()}
+  catch(e){gdErr=/Sign in again/.test(e.message)?'Signed out. Open Import / export and choose Save and connect.':e.message}
+  chip();renderGd();
+}
+function readGd(){gd.client=$('gdClient').value.trim();gd.key=$('gdKey').value.trim();gd.folder=gdFolderId($('gdFolder').value);gd.on=$('gdOn').checked;gdStore()}
+async function gdConnect(){
+  readGd();
+  if(!gd.client||!gd.folder){toast('Enter the OAuth Client ID and a Drive folder link or ID.','err');return}
+  if(!gd.on){gdErr='';renderGd();chip();toast('Saved. Google Drive API sync is off.');return}
+  try{await gdToken(true);const r=await gdPull(true);await gdPush(true);gdErr='';gdLast=hhmm();if(r.n){render();persist()}
+    toast('Connected to Google Drive'+(r.n?'. '+r.n+' new orders pulled.':'.'),'ok')}
+  catch(e){gdErr=e.message;toast(e.message,'err')}
+  chip();renderGd();
+}
+async function gdPickFolder(){
+  readGd();
+  if(!gd.client||!gd.key){toast('Enter the Client ID and the API key first. The folder picker needs both.','err');return}
+  try{
+    const t=await gdToken(true);
+    await loadScript('https://apis.google.com/js/api.js');
+    await new Promise((res,rej)=>gapi.load('picker',{callback:res,onerror:()=>rej(new Error('The folder picker could not load.'))}));
+    const v=new google.picker.DocsView(google.picker.ViewId.FOLDERS).setSelectFolderEnabled(true).setIncludeFolders(true).setMimeTypes('application/vnd.google-apps.folder');
+    new google.picker.PickerBuilder().addView(v).setOAuthToken(t).setDeveloperKey(gd.key).setCallback(d=>{if(d.action==='picked'){$('gdFolder').value=d.docs[0].id;toast('Folder selected: '+d.docs[0].name+'. Choose Save and connect.','ok')}}).build().setVisible(true);
+  }catch(e){toast(e.message,'err')}
+}
+function renderGd(){
+  if(!$('gdState'))return;
+  const st=(ok,h)=>`<div class="stat ${ok?'ok':'warn'}"><i></i><span>${h}</span></div>`,idle=el=>document.activeElement!==el;
+  if(idle($('gdClient')))$('gdClient').value=gd.client||'';if(idle($('gdKey')))$('gdKey').value=gd.key||'';if(idle($('gdFolder')))$('gdFolder').value=gd.folder||'';
+  $('gdOn').checked=!!gd.on;
+  let h=location.protocol==='file:'?st(false,'This page is open as a file, and Google sign-in does not work that way. Open it from a web address such as http://localhost:8080, see the steps below.')
+    :st(true,'Authorized JavaScript origin to add in Google Cloud: <b>'+esc(location.origin)+'</b>');
+  h+=!gd.on?st(false,'Sync is off.'):gdErr?st(false,esc(gdErr)):gdActive()?st(true,'Sync is on'+(gdLast?'. Last synced at '+gdLast:'')+(gdSigned()?'.':'. Signed out until you sign in again.')):st(false,'Enter the Client ID and folder to finish.');
+  $('gdState').innerHTML=h;
+}
+$('gdConnect').onclick=gdConnect;$('gdPickBtn').onclick=gdPickFolder;
+$('gdPullBtn').onclick=async()=>{readGd();if(!gdActive())return toast('Turn on sync and enter the Client ID and folder first.','err');
+  try{await gdToken(true);const r=await gdPull(true);if(r.none)toast('No journal file in this Drive folder yet.');else{if(r.n){render();persist()}toast(r.n+' new orders pulled from Google Drive','ok')}gdErr=''}catch(e){gdErr=e.message;toast(e.message,'err')}chip();renderGd()};
+$('gdPushBtn').onclick=async()=>{readGd();if(!gdActive())return toast('Turn on sync and enter the Client ID and folder first.','err');
+  try{await gdToken(true);await gdPush(true);gdErr='';gdLast=hhmm();toast('Pushed to Google Drive','ok')}catch(e){gdErr=e.message;toast(e.message,'err')}chip();renderGd()};
+$('gdBackupBtn').onclick=async()=>{readGd();if(!gdActive())return toast('Turn on sync and enter the Client ID and folder first.','err');
+  try{await gdToken(true);const n=`options-journal-backup-${stamp()}.json`;await gdUpload(n,snapshot(),true,'');toast('Saved '+n+' to Google Drive','ok')}catch(e){toast(e.message,'err')}};
+$('gdForget').onclick=()=>{if(!confirm('Remove the saved Google credentials from this browser? Your Drive files are not touched.'))return;
+  clearTimeout(gdTimer);gd={};gdTok='';gdExp=0;gdErr='';gdLast='';try{localStorage.removeItem(GD_KEY);sessionStorage.removeItem('optJournal.gdtok')}catch(e){}
+  $('gdClient').value=$('gdKey').value=$('gdFolder').value='';chip();renderGd()};
+$('gdOn').onchange=()=>{if(!$('gdOn').checked){readGd();gdErr='';chip();renderGd()}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)gdCheck()});
+setInterval(()=>{if(!document.hidden)gdCheck()},90000);
+renderGd();
 
 </script>
 </body>
